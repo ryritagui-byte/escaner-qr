@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Escáner QR / GS1</title>
+<meta name="claude:search" content="Escáner de códigos QR normales y GS1 con la cámara del celular. Desglosa los identificadores de aplicación (producto, lote, fechas) y muestra código de producto y fecha de vencimiento. Sin base de datos; permite escanear muchos códigos seguidos. Parecido a un lector de etiquetas de bodega.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f6f6f4;--card:#fff;--tx:#1d1d1b;--mut:#6b6b66;--bd:#dcdcd6;--ac:#1f6feb;--ok:#1a7f37;--warn:#b35900;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141413;--card:#201f1d;--tx:#f0efe9;--mut:#a3a29a;--bd:#363531;--ac:#5b9bff;--ok:#4ac26b;--warn:#f0a050}}
+:root[data-theme="dark"]{--bg:#141413;--card:#201f1d;--tx:#f0efe9;--mut:#a3a29a;--bd:#363531;--ac:#5b9bff;--ok:#4ac26b;--warn:#f0a050}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.4}
+main{max-width:560px;margin:0 auto;padding:14px}
+h1{font-size:1.2rem;margin:4px 0 12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:12px}
+.cam{position:relative;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:1/1}
+video{width:100%;height:100%;object-fit:cover}
+.frame{position:absolute;inset:18%;border:3px solid rgba(255,255,255,.85);border-radius:12px;pointer-events:none}
+button,.btn{font:inherit;border:1px solid var(--bd);background:var(--card);color:var(--tx);padding:11px 14px;border-radius:10px;cursor:pointer}
+button.p{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.row>*{flex:1}
+.key{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.k{border:1px solid var(--bd);border-radius:10px;padding:10px}
+.k small{display:block;color:var(--mut);font-size:.72rem;text-transform:uppercase;letter-spacing:.04em}
+.k b{font-size:1.15rem;word-break:break-all}
+.k.big{grid-column:1/-1;border-color:var(--ac)}
+.k.big b{font-size:1.5rem}
+table{width:100%;border-collapse:collapse;font-size:.88rem}
+td{padding:6px 4px;border-top:1px solid var(--bd);vertical-align:top;word-break:break-all}
+td:first-child{color:var(--mut);width:46%}
+.raw{font-family:ui-monospace,Menlo,monospace;font-size:.78rem;color:var(--mut);word-break:break-all;margin-top:8px}
+.err{color:var(--warn)}
+.hide{display:none}
+.wrap{overflow-x:auto}
+.li{display:flex;justify-content:space-between;gap:8px;border-top:1px solid var(--bd);padding:6px 0;font-size:.88rem}
+</style>
+</head>
+<body>
+<main>
+<h1>Escáner QR / GS1</h1>
+
+<div class="card" id="scanCard">
+  <div class="cam"><video id="v" playsinline muted></video><div class="frame"></div></div>
+  <div id="msg" class="raw">Iniciando cámara…</div>
+  <div class="row">
+    <label class="btn" style="text-align:center;background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600">Tomar foto del QR<input id="file" type="file" accept="image/*" capture="environment" hidden></label>
+  </div>
+</div>
+
+<div class="card hide" id="resCard">
+  <div id="res"></div>
+  <div class="row">
+    <button id="swap">Fecha: DDMMAA</button>
+    <button class="p" id="again">Escanear otro</button>
+  </div>
+</div>
+
+<div class="card hide" id="listCard">
+  <b>Capturados en esta sesión (<span id="cnt">0</span>)</b>
+  <div id="list"></div>
+  <div class="row"><button id="copy">Copiar lista</button><button id="clear">Borrar lista</button></div>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js"></script>
+<script>
+(function(){
+var GS="\x1d";
+var AI={
+"00":{n:"SSCC",f:18,c:1},"01":{n:"GTIN",f:14,c:1},"02":{n:"GTIN del contenido",f:14,c:1},
+"10":{n:"Lote",v:20},"11":{n:"Fecha de fabricación",f:6,d:1},"12":{n:"Fecha de pago",f:6,d:1},
+"13":{n:"Fecha de empaque",f:6,d:1},"15":{n:"Consumo preferente",f:6,d:1},"17":{n:"Fecha de vencimiento",f:6,d:1},
+"21":{n:"Serial",v:20},"240":{n:"Código de producto (SAP)",v:30},"241":{n:"Código de cliente",v:30},
+"30":{n:"Cantidad",v:8},"37":{n:"Cantidad (unidades)",v:8},"91":{n:"Uso interno 91",v:30},"92":{n:"Uso interno 92",v:30},"93":{n:"Uso interno 93",v:30}
+};
+var $=function(i){return document.getElementById(i)};
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+
+function mod10(s){var n=s.length,sum=0;for(var i=n-2;i>=0;i--){sum+=(+s[i])*(((n-2-i)%2===0)?3:1)}return (10-sum%10)%10===+s[n-1]}
+function dateOk(v,mode){
+  var a=+v.slice(0,2),m=+v.slice(2,4),b=+v.slice(4,6),dd=mode==="dmy"?a:b,yy=mode==="dmy"?b:a;
+  if(m<1||m>12||dd>31)return false;
+  if(dd>0&&dd>new Date(2000+yy,m,0).getDate())return false;
+  return true;
+}
+function valid(d,v){
+  if(d.c)return /^\d+$/.test(v)&&mod10(v);
+  if(d.d)return dateOk(v,"dmy")||dateOk(v,"ymd");
+  return /^[\x21-\x7e]+$/.test(v);
+}
+function parse(s){
+  var used={},out=[];
+  function rec(p){
+    while(s[p]===GS)p++;
+    if(p>=s.length)return true;
+    var Ls=[4,3,2];
+    for(var li=0;li<Ls.length;li++){
+      var k=s.substr(p,Ls[li]),d=AI[k];
+      if(!d||used[k])continue;
+      var q=p+Ls[li],opts=[];
+      if(d.f){var v0=s.substr(q,d.f);if(v0.length<d.f||!/^\d+$/.test(v0))continue;opts.push(d.f)}
+      else{
+        var g=s.indexOf(GS,q);
+        if(g>=0){if(g-q>0&&g-q<=d.v)opts.push(g-q)}
+        else{for(var l=1;l<=Math.min(d.v,s.length-q);l++)opts.push(l)}
+      }
+      for(var oi=0;oi<opts.length;oi++){
+        var v=s.substr(q,opts[oi]);
+        if(!valid(d,v))continue;
+        used[k]=1;out.push({ai:k,v:v});
+        if(rec(q+opts[oi]))return true;
+        out.pop();delete used[k];
+      }
+    }
+    return false;
+  }
+  return rec(0)?out:null;
+}
+function parseParen(s){
+  var re=/\((\d{2,4})\)([^(]*)/g,m,out=[];
+  while((m=re.exec(s))){out.push({ai:m[1],v:m[2]})}
+  return out.length?out:null;
+}
+function fmtDate(v,mode){
+  var a=v.slice(0,2),m=v.slice(2,4),b=v.slice(4,6);
+  var dd=mode==="dmy"?a:b,yy=mode==="dmy"?b:a;
+  return (dd==="00"?"--":dd)+"/"+m+"/20"+yy;
+}
+function autoMode(items){
+  var ds=items.filter(function(i){return AI[i.ai]&&AI[i.ai].d});
+  if(ds.every(function(i){return dateOk(i.v,"dmy")}))return "dmy";
+  if(ds.every(function(i){return dateOk(i.v,"ymd")}))return "ymd";
+  return "dmy";
+}
+function get(items,k){for(var i=0;i<items.length;i++)if(items[i].ai===k)return items[i].v;return ""}
+function summary(sc){
+  var it=sc.items||[];
+  var exp=get(it,"17")||get(it,"15");
+  var fab=get(it,"11")||get(it,"13");
+  return {
+    prod:get(it,"240")||get(it,"01")||"",
+    gtin:get(it,"01"),
+    exp:exp?fmtDate(exp,sc.mode):"",
+    fab:fab?fmtDate(fab,sc.mode):"",
+    lot:get(it,"10")
+  };
+}
+
+var scans=[],cur=null,scanning=false,stream=null;
+var v=$("v"),cv=document.createElement("canvas"),cx=cv.getContext("2d",{willReadFrequently:true});
+
+function renderRes(){
+  var s=summary(cur),h="";
+  if(!cur.items){
+    h='<div class="err"><b>No se pudo desglosar este código.</b></div><div class="raw">'+esc(cur.raw)+'</div>';
+    $("swap").classList.add("hide");
+  }else{
+    $("swap").classList.remove("hide");
+    $("swap").textContent="Fecha: "+(cur.mode==="dmy"?"DDMMAA":"AAMMDD")+" (cambiar)";
+    h='<div class="key">'+
+      '<div class="k big"><small>Código de producto</small><b>'+esc(s.prod||"—")+'</b></div>'+
+      '<div class="k big"><small>Fecha de vencimiento</small><b>'+esc(s.exp||"—")+'</b></div>'+
+      '<div class="k"><small>Lote</small><b>'+esc(s.lot||"—")+'</b></div>'+
+      '<div class="k"><small>Fabricación</small><b>'+esc(s.fab||"—")+'</b></div></div>'+
+      '<div class="wrap"><table>'+cur.items.map(function(i){
+        var d=AI[i.ai],val=d.d?fmtDate(i.v,cur.mode)+" ("+i.v+")":i.v;
+        return "<tr><td>("+i.ai+") "+esc(d.n)+"</td><td>"+esc(val)+"</td></tr>";
+      }).join("")+'</table></div><div class="raw">'+esc(cur.raw.replace(/\x1d/g,"␝"))+'</div>';
+  }
+  $("res").innerHTML=h;
+}
+function renderList(){
+  $("listCard").classList.toggle("hide",!scans.length);
+  $("cnt").textContent=scans.length;
+  $("list").innerHTML=scans.slice().reverse().map(function(sc){
+    var s=summary(sc);
+    return '<div class="li"><span>'+esc(s.prod||"sin desglose")+(s.lot?" · "+esc(s.lot):"")+'</span><span>'+esc(s.exp||"")+'</span></div>';
+  }).join("");
+}
+function handle(text){
+  text=text.replace(/^\]Q[0-9]/,"");
+  var items=parseParen(text)||parse(text);
+  cur={raw:text,items:items,mode:items?autoMode(items):"dmy"};
+  scans.push(cur);
+  $("scanCard").classList.add("hide");
+  $("resCard").classList.remove("hide");
+  renderRes();renderList();
+  if(navigator.vibrate)try{navigator.vibrate(60)}catch(e){}
+}
+function tick(){
+  if(!scanning)return;
+  if(v.readyState===v.HAVE_ENOUGH_DATA&&v.videoWidth){
+    var w=Math.min(v.videoWidth,800),h=Math.round(v.videoHeight*w/v.videoWidth);
+    cv.width=w;cv.height=h;cx.drawImage(v,0,0,w,h);
+    var img=cx.getImageData(0,0,w,h);
+    var r=window.jsQR&&jsQR(img.data,w,h,{inversionAttempts:"attemptBoth"});
+    if(r&&(r.data||(r.binaryData&&r.binaryData.length))){
+      var t=r.data||String.fromCharCode.apply(null,r.binaryData);
+      scanning=false;handle(t);return;
+    }
+  }
+  requestAnimationFrame(tick);
+}
+async function startCam(){
+  var tm=setTimeout(function(){$("msg").innerHTML='<span class="err">La cámara en vivo no responde en esta vista (el navegador la bloquea). Usa Tomar foto del QR.</span>'},4000);
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280}},audio:false});
+    clearTimeout(tm);v.srcObject=stream;await v.play();
+    $("msg").textContent="Apunta al código QR. Se lee solo.";
+    scanning=true;tick();
+  }catch(e){
+    $("msg").innerHTML='<span class="err">No se pudo abrir la cámara ('+esc(e.name||"error")+'). Usa Tomar foto del QR.</span>';
+  }
+}
+$("again").onclick=function(){
+  $("resCard").classList.add("hide");$("scanCard").classList.remove("hide");
+  if(stream){scanning=true;tick()}else startCam();
+};
+$("swap").onclick=function(){cur.mode=cur.mode==="dmy"?"ymd":"dmy";renderRes();renderList()};
+$("copy").onclick=function(){
+  var t=scans.map(function(sc){var s=summary(sc);return [s.prod,s.exp,s.lot,s.fab,sc.raw.replace(/\x1d/g,"")].join("\t")}).join("\n");
+  try{navigator.clipboard.writeText("Código\tVencimiento\tLote\tFabricación\tCrudo\n"+t);$("copy").textContent="Copiado"}catch(e){$("copy").textContent="No se pudo copiar"}
+  setTimeout(function(){$("copy").textContent="Copiar lista"},1500);
+};
+$("clear").onclick=function(){scans=[];renderList()};
+$("file").onchange=function(e){
+  var f=e.target.files[0];if(!f)return;
+  var im=new Image();
+  im.onload=function(){
+    var w=Math.min(im.width,1400),h=Math.round(im.height*w/im.width);
+    cv.width=w;cv.height=h;cx.drawImage(im,0,0,w,h);
+    var r=jsQR(cx.getImageData(0,0,w,h).data,w,h,{inversionAttempts:"attemptBoth"});
+    if(r&&r.data){scanning=false;handle(r.data)}else $("msg").innerHTML='<span class="err">No se encontró un QR en la foto.</span>';
+    URL.revokeObjectURL(im.src);
+  };
+  im.src=URL.createObjectURL(f);e.target.value="";
+};
+startCam();
+})();
+</script>
+</body>
+</html>
